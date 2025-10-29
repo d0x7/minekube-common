@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	gocolor "image/color"
 	"io"
 	"strconv"
 	"strings"
@@ -315,9 +316,10 @@ const (
 	translate     = "translate"
 	translateWith = "with"
 
-	font      = "font"
-	color     = "color"
-	insertion = "insertion"
+	font        = "font"
+	color       = "color"
+	shadowColor = "shadow_color"
+	insertion   = "insertion"
 
 	// New format (1.21.5+): snake_case field names
 	clickEvent = "click_event"
@@ -413,6 +415,9 @@ func (j *Json) encodeStyle(o obj, s *Style) error {
 	}
 	if s.Color != nil {
 		o[color] = j.encodeColor(s.Color)
+	}
+	if s.ShadowColor != nil {
+		o[shadowColor] = j.encodeShadowColor(s.ShadowColor)
 	}
 	for name := range Decorations {
 		state := s.Decoration(name)
@@ -614,6 +619,37 @@ func (j *Json) encodeColor(c col.Color) (s string) {
 	return c.Hex()
 }
 
+const rgbaFloatsInv = 1.0 / 65535.0
+
+func (j *Json) encodeShadowColor(c col.Color) interface{} {
+	if c == nil {
+		return nil
+	}
+	switch j.ShadowColorMode {
+	case ShadowColorEmitModeInteger:
+		r, g, b, a := c.RGBA()
+
+		r8 := r >> 8
+		g8 := g >> 8
+		b8 := b >> 8
+		a8 := a >> 8
+
+		// Minecraft uses ARGB, not RGBA.
+		return (a8 << 24) | (r8 << 16) | (g8 << 8) | b8
+	case ShadowColorEmitModeArray:
+		R, G, B, A := c.RGBA()
+
+		return [4]float64{
+			float64(R) * rgbaFloatsInv,
+			float64(G) * rgbaFloatsInv,
+			float64(B) * rgbaFloatsInv,
+			float64(A) * rgbaFloatsInv,
+		}
+	default:
+		return nil
+	}
+}
+
 // decode
 // decode
 // decode
@@ -727,6 +763,19 @@ func (j *Json) decodeStyle(o obj) (s *Style, err error) {
 		} else if dec != nil {
 			// Setting a decoration from a color is, unfortunately, something we need to support.
 			s.SetDecoration(*dec, True)
+		}
+	}
+	if o.Has(shadowColor) {
+		c, err := j.decodeShadowColor(o[shadowColor])
+		if err != nil {
+			return nil, fmt.Errorf(`error decoding value of %q key: %v`, shadowColor, err)
+		}
+		if c != nil {
+			// TODO: Add shadow color to style
+			//  Currently not implemented, because it uses a color.Color, not the gocolor.Color,
+			//  which doesn't really support RGBA.
+			//  I would also need to implement some kind of color.Named.WithOpacity(.20) which then returns
+			//  a color supporting RGBA values, so it can be used for, well, shadow colors.
 		}
 	}
 	for dec := range Decorations {
@@ -1142,6 +1191,40 @@ func (j *Json) decodeColor(i interface{}) (c col.Color, dec *Decoration, reset b
 		return
 	}
 	return
+}
+
+func (j *Json) decodeShadowColor(i interface{}) (gocolor.Color, error) {
+	switch t := i.(type) {
+	case int:
+		argb := uint32(t)
+
+		a := uint8((argb >> 24) & 0xFF)
+		r := uint8((argb >> 16) & 0xFF)
+		g := uint8((argb >> 8) & 0xFF)
+		b := uint8(argb & 0xFF)
+
+		return gocolor.RGBA{R: r, G: g, B: b, A: a}, nil
+	case []interface{}:
+		if len(t) != 4 {
+			return nil, fmt.Errorf("shadow color array must have 4 elements, got %d", len(t))
+		}
+		var rgba [4]float64
+		for i, v := range t {
+			f, ok := v.(float64)
+			if !ok {
+				return nil, fmt.Errorf("shadow color array element %d is not a number, but %T", i, v)
+			}
+			rgba[i] = f
+		}
+		return gocolor.NRGBA{
+			R: uint8(rgba[0] * 255),
+			G: uint8(rgba[1] * 255),
+			B: uint8(rgba[2] * 255),
+			A: uint8(rgba[3] * 255),
+		}, nil
+	default:
+		return nil, errors.New("shadow color must be an integer or an array")
+	}
 }
 
 func (j *Json) decodeKey(i interface{}) (key.Key, error) {
